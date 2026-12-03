@@ -1,0 +1,1 @@
+# VPN disconnects after client update\nSymptoms: VPN sessions drop after endpoint client updates. Check client version, adapter driver, gateway health and logs. Fix: apply approved client version, restart VPN service, reconnect and validate stable connectivity. Escalate multi-user gateway impact to Network Operations.

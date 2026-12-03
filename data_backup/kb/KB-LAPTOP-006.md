@@ -1,0 +1,1 @@
+# Laptop performance\nRecord OS build, CPU/memory, disk space and recent updates. Close resource-heavy processes, apply approved patches and verify disk health.

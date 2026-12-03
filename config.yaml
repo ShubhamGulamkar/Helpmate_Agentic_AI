@@ -1,0 +1,2 @@
+agent: {max_steps: 12, max_revisions: 2}
+retrieval: {top_k: 5, relevance_threshold: 0.15, embedding_model: sentence-transformers/all-MiniLM-L6-v2}

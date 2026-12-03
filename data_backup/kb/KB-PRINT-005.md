@@ -1,0 +1,1 @@
+# Printer queue stuck\nCheck reachability and queue. Clear affected queue, restart local spooler only if authorized, reinstall approved driver and print a test page.

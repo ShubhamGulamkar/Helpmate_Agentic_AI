@@ -1,0 +1,1 @@
+# CRM connectivity\nDetermine department scope, validate SSO/DNS and service health. Route service-wide issues to Business Applications/incident management.

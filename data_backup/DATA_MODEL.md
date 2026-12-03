@@ -1,0 +1,1 @@
+Tickets.ticket_id is the PK; nullable tickets.case_id links to an escalated RCA case. Resolution notes contain ticket_id and case_id. Held-out tickets are excluded from the retrieval corpus.

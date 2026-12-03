@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Model and embedding caches
+.cache/
+.cache_huggingface/
+models/
+model_cache/
+
+# Vector databases and generated databases
+chroma_db/
+vector_db/
+*.sqlite
+*.sqlite3
+*.db
+
+# LangGraph checkpoints
+outputs/helpmate_checkpoints.sqlite
+outputs/helpmate_checkpoints.sqlite-*
+
+# Generated Python/package files
+build/
+dist/
+*.egg-info/
+
+# Archives and temporary files
+*.zip
+*.tmp
+*.bak

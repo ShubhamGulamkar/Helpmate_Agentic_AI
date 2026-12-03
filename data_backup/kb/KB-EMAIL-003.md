@@ -1,0 +1,1 @@
+# Outlook OST sync corruption\nCheck webmail and service health. Capture error/client build. Close Outlook, rebuild OST cache using approved procedure, reopen and validate sync.

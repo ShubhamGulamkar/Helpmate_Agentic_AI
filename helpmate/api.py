@@ -92,23 +92,3 @@ def approve(ticket_id: str, req: ApprovalRequest):
 
 
 
-# from fastapi import FastAPI,HTTPException
-# from pydantic import BaseModel
-# from .service import get,run_ticket
-# from .db import action
-# app=FastAPI(title="HelpMate Agent API",version="1.0")
-# class RunRequest(BaseModel):ticket_id:str
-# @app.get("/health")
-# def health():return {"status":"ok","llm_enabled":get()["llm"].enabled}
-# @app.get("/tickets")
-# def tickets():return get()["tickets"].to_dict(orient="records")
-# @app.post("/run")
-# def run(req:RunRequest):
-#  try:return run_ticket(req.ticket_id)
-#  except ValueError as e:raise HTTPException(404,str(e))
-# @app.post("/approve/{ticket_id}")
-# def approve(ticket_id:str,approval_token:str):
-#  rt=get()
-#  if not rt["approval"].validate(ticket_id,approval_token):raise HTTPException(403,"Invalid approval token")
-#  action(ticket_id,"create_escalation",{"approved":True})
-#  return {"status":"escalated","escalation_id":"ESC-"+ticket_id[-6:]}

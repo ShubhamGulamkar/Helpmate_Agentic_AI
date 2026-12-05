@@ -66,21 +66,3 @@ class EvidenceItem(BaseModel):
 
 
 
-# from pydantic import BaseModel,Field
-# from typing import Literal
-# class Claim(BaseModel):
-#     text:str
-#     source_ids:list[str]=Field(default_factory=list)
-#     confidence:float=.6
-# class RCANote(BaseModel):
-#     ticket_id:str
-#     summary:str
-#     affected_scope_environment:str
-#     diagnosis_root_cause:str
-#     resolution_recommended_fix:str
-#     verification:str
-#     preventive_action_kb_update:str
-#     claims:list[Claim]=Field(default_factory=list)
-#     references:list[str]=Field(default_factory=list)
-#     confidence:float=.5
-#     caveats:list[str]=Field(default_factory=list)

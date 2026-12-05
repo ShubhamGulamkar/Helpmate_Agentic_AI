@@ -1,166 +1,752 @@
+
+from pathlib import Path
+
 import pandas as pd
 import streamlit as st
 
-from helpmate.service import get, run_ticket
-from helpmate.db import action
+from helpmate.service import get, run_ticket, resume_ticket
+from helpmate.config import DATA
 
-st.set_page_config(page_title="HelpMate", page_icon="🛠️", layout="wide")
+
+# ============================================================
+# PAGE CONFIGURATION
+# ============================================================
+
+st.set_page_config(
+    page_title="HelpMate | Agentic IT Support",
+    page_icon="🛠️",
+    layout="wide",
+)
+
 st.title("🛠️ HelpMate — Agentic IT Support")
-rt = get()
-st.sidebar.metric("Indexed docs", len(rt["retriever"].docs))
-st.sidebar.write("LLM:", "Live" if rt["llm"].enabled else "Offline fallback")
+st.caption(
+    "Multi-agent IT investigation, retrieval-grounded RCA, "
+    "critic validation, and human-in-the-loop approval."
+)
 
-tab1, tab2, tab3 = st.tabs(["Ticket Agent", "Scenario Battery", "Architecture & Traces"])
+
+# ============================================================
+# LOAD LANGGRAPH RUNTIME
+# ============================================================
+
+@st.cache_resource
+def load_runtime():
+    return get()
+
+
+try:
+    rt = load_runtime()
+
+except Exception as exc:
+    st.error(f"Unable to initialize HelpMate runtime: {exc}")
+    st.exception(exc)
+    st.stop()
+
+
+# ============================================================
+# SIDEBAR
+# ============================================================
+
+st.sidebar.title("HelpMate Runtime")
+
+st.sidebar.metric(
+    "Available Tools",
+    len(rt.get("tools", [])),
+)
+
+st.sidebar.metric(
+    "Loaded Tickets",
+    len(rt.get("tickets", [])),
+)
+
+st.sidebar.metric(
+    "Held-out Tickets",
+    max(
+        0,
+        len(rt.get("all_tickets", []))
+        - len(rt.get("tickets", [])),
+    ),
+)
+
+st.sidebar.success("LangGraph runtime initialized")
+
+st.sidebar.caption(
+    "Persistence: SQLite checkpointing"
+)
+
+
+# ============================================================
+# HELPER FUNCTIONS
+# ============================================================
+
+def display_rca(note: dict):
+    """Display structured RCA sections."""
+
+    sections = [
+        ("Summary", "summary"),
+        (
+            "Affected Scope & Environment",
+            "affected_scope_environment",
+        ),
+        (
+            "Diagnosis & Root Cause",
+            "diagnosis_root_cause",
+        ),
+        (
+            "Resolution / Recommended Fix",
+            "resolution_recommended_fix",
+        ),
+        ("Verification", "verification"),
+        (
+            "Preventive Action / KB Update",
+            "preventive_action_kb_update",
+        ),
+    ]
+
+    for label, key in sections:
+        st.markdown(f"#### {label}")
+        st.write(note.get(key, "Not provided"))
+
+
+def display_result(result: dict):
+    """Display investigation and RCA results."""
+
+    st.divider()
+
+    st.subheader("Investigation Result")
+
+    status = result.get("status", "unknown")
+    approval_status = result.get(
+        "approval_status",
+        "not_required",
+    )
+
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric("Execution Status", status)
+    col2.metric(
+        "Approval Status",
+        approval_status,
+    )
+    col3.metric(
+        "Iterations",
+        result.get("iterations", 0),
+    )
+    col4.metric(
+        "RCA Revisions",
+        result.get("revision_count", 0),
+    )
+
+    decision = result.get("decision_summary")
+
+    if decision:
+        st.info(decision)
+
+    # --------------------------------------------------------
+    # RCA
+    # --------------------------------------------------------
+
+    note = result.get("rca_note")
+
+    if note:
+        st.subheader("Structured Root Cause Analysis")
+        display_rca(note)
+
+        with st.expander("References"):
+            st.json(note.get("references", []))
+
+        with st.expander("Caveats and Uncertainties"):
+            st.json(note.get("caveats", []))
+
+        with st.expander("Claim-level Evidence Review"):
+            claims = note.get("claims", [])
+
+            if claims:
+                st.dataframe(
+                    pd.DataFrame(claims),
+                    use_container_width=True,
+                )
+            else:
+                st.info("No claim-level information available.")
+
+    # --------------------------------------------------------
+    # CRITIC REVIEW
+    # --------------------------------------------------------
+
+    review = result.get("critic_review") or {}
+
+    if review:
+        st.subheader("Critic Review")
+
+        if review.get("passed"):
+            st.success("Critic review passed.")
+        else:
+            st.warning(
+                "Critic review did not pass. "
+                "Review the findings before relying on this RCA."
+            )
+
+        with st.expander("Critic Review Details"):
+            st.json(review)
+
+    # --------------------------------------------------------
+    # CITATION VALIDATION
+    # --------------------------------------------------------
+
+    citation = result.get("citation_validation") or {}
+
+    if citation:
+        st.subheader("Citation Validation")
+
+        if citation.get("passed"):
+            st.success("Citation validation passed.")
+        else:
+            st.warning("Citation validation identified issues.")
+
+        with st.expander("Citation Validation Details"):
+            st.json(citation)
+
+    # --------------------------------------------------------
+    # HUMAN APPROVAL
+    # --------------------------------------------------------
+
+    if approval_status == "pending":
+        st.warning(
+            "This ticket is waiting for human approval. "
+            "Review the RCA and evidence before making a decision."
+        )
+
+        thread_id = result.get("thread_id")
+
+        if not thread_id:
+            st.error("Thread ID is missing. Cannot resume graph.")
+        else:
+            approval_comment = st.text_area(
+                "Approval / Rejection Comment",
+                key=f"approval_comment_{thread_id}",
+                placeholder="Enter your review comments...",
+            )
+
+            approve_col, reject_col = st.columns(2)
+
+            with approve_col:
+                if st.button(
+                    "Approve",
+                    type="primary",
+                    key=f"approve_{thread_id}",
+                ):
+                    with st.spinner(
+                        "Resuming LangGraph after approval..."
+                    ):
+                        try:
+                            resumed = resume_ticket(
+                                thread_id=thread_id,
+                                approved=True,
+                                comment=approval_comment,
+                            )
+
+                            result.update(resumed)
+
+                            st.session_state[
+                                "helpmate_result"
+                            ] = result
+
+                            st.success(
+                                "Human approval recorded successfully."
+                            )
+
+                            st.rerun()
+
+                        except Exception as exc:
+                            st.error(
+                                f"Approval failed: {exc}"
+                            )
+                            st.exception(exc)
+
+            with reject_col:
+                if st.button(
+                    "Reject",
+                    key=f"reject_{thread_id}",
+                ):
+                    with st.spinner(
+                        "Resuming LangGraph after rejection..."
+                    ):
+                        try:
+                            resumed = resume_ticket(
+                                thread_id=thread_id,
+                                approved=False,
+                                comment=approval_comment,
+                            )
+
+                            result.update(resumed)
+
+                            st.session_state[
+                                "helpmate_result"
+                            ] = result
+
+                            st.warning(
+                                "Human approval rejected."
+                            )
+
+                            st.rerun()
+
+                        except Exception as exc:
+                            st.error(
+                                f"Rejection failed: {exc}"
+                            )
+                            st.exception(exc)
+
+    elif approval_status == "approved":
+        st.success("Human approval completed.")
+
+    elif approval_status == "rejected":
+        st.error("Human approval was rejected.")
+
+    # --------------------------------------------------------
+    # EVIDENCE
+    # --------------------------------------------------------
+
+    with st.expander("Evidence Used by RCA"):
+        st.json(result.get("evidence", []))
+
+    # --------------------------------------------------------
+    # TOOL EXECUTION
+    # --------------------------------------------------------
+
+    with st.expander("Selected Tools"):
+        st.json(result.get("selected_tools", []))
+
+    with st.expander("Tool Execution Results"):
+        st.json(result.get("tool_results", []))
+
+    # --------------------------------------------------------
+    # AGENT TRAJECTORY
+    # --------------------------------------------------------
+
+    with st.expander("Full Agent Trajectory"):
+        st.json(result.get("trajectory", []))
+
+    # --------------------------------------------------------
+    # ERRORS
+    # --------------------------------------------------------
+
+    errors = result.get("errors", [])
+
+    if errors:
+        with st.expander("Execution Errors"):
+            st.json(errors)
+
+
+# ============================================================
+# APPLICATION TABS
+# ============================================================
+
+tab1, tab2, tab3 = st.tabs(
+    [
+        "🎫 Ticket Agent",
+        "🧪 Scenario Battery",
+        "🏗️ Architecture & Traces",
+    ]
+)
+
+
+# ============================================================
+# TAB 1 — TICKET AGENT
+# ============================================================
 
 with tab1:
+
+    st.header("Ticket Investigation")
+
     df = rt["tickets"]
-    tid = st.selectbox("Choose ticket", df.ticket_id.tolist())
-    row = df[df.ticket_id == tid].iloc[0]
-    st.subheader(row.get("subject", ""))
-    st.write(row.get("description", ""))
-    a, b, c = st.columns(3)
-    a.metric("Priority", row.get("priority", "N/A"))
-    b.metric("Category", row.get("category", "N/A"))
-    c.metric("System", row.get("affected_system", "N/A"))
 
-    if st.button("Run HelpMate", type="primary"):
-        with st.spinner("Coordinator, RCA Drafter, and Critic are processing the ticket..."):
-            st.session_state.result = run_ticket(tid)
+    if df.empty:
+        st.warning("No normal tickets are available.")
+    else:
 
-    result = st.session_state.get("result")
-    if result and result["ticket_id"] == tid:
-        st.info(result.get("decision_summary", "No investigation summary."))
-        st.write("Status:", result.get("status"))
-        note = result.get("rca_note")
-        if note:
-            st.subheader("Structured Root Cause Analysis")
-            sections = [
-                ("Summary", "summary"),
-                ("Affected Scope & Environment", "affected_scope_environment"),
-                ("Diagnosis & Root Cause", "diagnosis_root_cause"),
-                ("Resolution / Recommended Fix", "resolution_recommended_fix"),
-                ("Verification", "verification"),
-                ("Preventive Action / KB Update", "preventive_action_kb_update"),
-            ]
-            for label, key in sections:
-                st.markdown(f"**{label}**")
-                st.write(note.get(key, ""))
-            st.markdown("**References**")
-            st.write(note.get("references", []))
-            st.markdown("**Caveats / Uncertainties**")
-            st.write(note.get("caveats", []))
-            st.markdown("**Claim-level evidence review**")
-            st.dataframe(pd.DataFrame(note.get("claims", [])), use_container_width=True)
+        ticket_ids = df["ticket_id"].astype(str).tolist()
 
-        review = result.get("critic_review")
-        if review:
-            if review.get("passed"):
-                st.success("Critic review passed: cited claims were assessed as supported.")
-            else:
-                st.warning("Critic review did not pass. Human review is required before relying on this RCA.")
-            with st.expander("Critic feedback and validation"):
-                st.json({
-                    "critic_review": review,
-                    "citation_validation": result.get("citation_validation"),
-                    "revision_count": result.get("revision_count"),
-                })
+        tid = st.selectbox(
+            "Select a ticket",
+            ticket_ids,
+        )
 
-        if result.get("needs_human"):
-            st.warning("Human approval required before any mocked escalation action.")
-            st.code(result.get("approval_token") or "No approval token generated")
-            if st.button("Approve mocked escalation"):
-                token = result.get("approval_token")
-                if token and rt["approval"].validate(tid, token):
-                    action(tid, "create_escalation", {"approved": True, "simulated": True})
-                    st.success("Mock escalation approved and recorded. No external system was changed.")
-                else:
-                    st.error("Approval token is invalid or has already been used.")
+        row = df[
+            df["ticket_id"].astype(str) == str(tid)
+        ].iloc[0]
 
-        with st.expander("Evidence used by RCA"):
-            st.json(result.get("evidence", []))
-        with st.expander("Full agent trajectory"):
-            st.json(result.get("trajectory", []))
+        st.subheader(
+            row.get("subject", "No subject")
+        )
+
+        st.write(
+            row.get("description", "No description")
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
+
+        col1.metric(
+            "Priority",
+            row.get("priority", "N/A"),
+        )
+
+        col2.metric(
+            "Category",
+            row.get("category", "N/A"),
+        )
+
+        col3.metric(
+            "Affected System",
+            row.get("affected_system", "N/A"),
+        )
+
+        col4.metric(
+            "Status",
+            row.get("status", "N/A"),
+        )
+
+        if st.button(
+            "🚀 Run HelpMate Investigation",
+            type="primary",
+            use_container_width=True,
+        ):
+
+            with st.spinner(
+                "HelpMate agents are investigating the ticket..."
+            ):
+
+                try:
+                    result = run_ticket(tid)
+
+                    st.session_state[
+                        "helpmate_result"
+                    ] = result
+
+                except Exception as exc:
+                    st.error(
+                        f"Ticket investigation failed: {exc}"
+                    )
+                    st.exception(exc)
+
+        result = st.session_state.get(
+            "helpmate_result"
+        )
+
+        if result and result.get("ticket_id") == tid:
+            display_result(result)
+
+
+# ============================================================
+# TAB 2 — SCENARIO BATTERY
+# ============================================================
 
 with tab2:
-    heldout_path = "data/heldout_tickets.csv"
-    try:
-        held = pd.read_csv(heldout_path, dtype=str).fillna("")
-        st.dataframe(held[[c for c in ["ticket_id", "priority", "category", "subject"] if c in held.columns]], use_container_width=True)
-        if st.button("Run held-out scenario battery"):
+
+    st.header("Held-out Scenario Evaluation")
+
+    heldout_path = DATA / "heldout_tickets.csv"
+
+    if not heldout_path.exists():
+
+        st.warning(
+            "heldout_tickets.csv was not found."
+        )
+
+    else:
+
+        held = pd.read_csv(
+            heldout_path,
+            dtype=str,
+        ).fillna("")
+
+        display_columns = [
+            column
+            for column in [
+                "ticket_id",
+                "priority",
+                "category",
+                "subject",
+            ]
+            if column in held.columns
+        ]
+
+        st.dataframe(
+            held[display_columns],
+            use_container_width=True,
+        )
+
+        st.caption(
+            "Running this battery invokes the actual LangGraph "
+            "workflow for every held-out ticket. Tickets requiring "
+            "human approval will remain paused for review."
+        )
+
+        if st.button(
+            "Run Held-out Scenario Battery",
+            type="primary",
+        ):
+
             output = []
+
             progress = st.progress(0)
+
+            status_text = st.empty()
+
             for index, ticket_row in held.iterrows():
-                item = run_ticket(ticket_row.ticket_id)
-                output.append({
-                    "ticket": ticket_row.ticket_id,
-                    "status": item["status"],
-                    "critic_passed": (item.get("critic_review") or {}).get("passed", False),
-                    "human_review": item["needs_human"],
-                    "revisions": item.get("revision_count", 0),
-                    "events": len(item["trajectory"]),
-                })
-                progress.progress((index + 1) / max(len(held), 1))
-            st.dataframe(pd.DataFrame(output), use_container_width=True)
-    except FileNotFoundError:
-        st.warning("data/heldout_tickets.csv was not found. Check your Stage 1 data folder.")
+
+                ticket_id = str(ticket_row["ticket_id"])
+
+                status_text.write(
+                    f"Investigating {ticket_id}..."
+                )
+
+                try:
+
+                    item = run_ticket(ticket_id)
+
+                    review = (
+                        item.get("critic_review") or {}
+                    )
+
+                    output.append({
+                        "ticket_id": ticket_id,
+                        "status": item.get("status"),
+                        "approval_status": item.get(
+                            "approval_status"
+                        ),
+                        "critic_passed": review.get(
+                            "passed",
+                            False,
+                        ),
+                        "human_review": item.get(
+                            "needs_human",
+                            False,
+                        ),
+                        "revisions": item.get(
+                            "revision_count",
+                            0,
+                        ),
+                        "tool_calls": len(
+                            item.get("selected_tools", [])
+                        ),
+                        "trajectory_events": len(
+                            item.get("trajectory", [])
+                        ),
+                    })
+
+                except Exception as exc:
+
+                    output.append({
+                        "ticket_id": ticket_id,
+                        "status": "error",
+                        "approval_status": "unknown",
+                        "critic_passed": False,
+                        "human_review": False,
+                        "revisions": 0,
+                        "tool_calls": 0,
+                        "trajectory_events": 0,
+                        "error": str(exc),
+                    })
+
+                progress.progress(
+                    (index + 1) / max(len(held), 1)
+                )
+
+            status_text.success(
+                "Scenario battery execution completed."
+            )
+
+            scenario_df = pd.DataFrame(output)
+
+            st.session_state[
+                "scenario_results"
+            ] = scenario_df
+
+        scenario_results = st.session_state.get(
+            "scenario_results"
+        )
+
+        if scenario_results is not None:
+
+            st.subheader("Scenario Results")
+
+            st.dataframe(
+                scenario_results,
+                use_container_width=True,
+            )
+
+            st.download_button(
+                "Download Scenario Results CSV",
+                data=scenario_results.to_csv(
+                    index=False
+                ).encode("utf-8"),
+                file_name="helpmate_scenario_results.csv",
+                mime="text/csv",
+            )
+
+
+# ============================================================
+# TAB 3 — ARCHITECTURE AND TRACES
+# ============================================================
 
 with tab3:
-    st.graphviz_chart("digraph G {rankdir=LR;Ticket->Coordinator;Coordinator->Tools;Tools->Coordinator;Coordinator->Evidence;Evidence->Drafter;Drafter->Validator;Validator->Critic;Critic->Drafter[label=revision];Critic->HumanReview;Critic->RCA}")
-    st.caption("Stage 1 dynamically investigates. Stage 2 drafts, validates citations, critiques, and revises the RCA.")
-    try:
-        with open("storage/traces.jsonl", encoding="utf8") as file:
-            st.code(file.read()[-12000:], language="json")
-    except FileNotFoundError:
-        st.info("Run a ticket to create traces.")
 
+    st.header("HelpMate Architecture")
 
+    st.subheader("LangGraph Workflow")
 
+    st.graphviz_chart(
+        """
+        digraph HelpMate {
 
-# import streamlit as st,pandas as pd
-# from helpmate.service import get,run_ticket
-# from helpmate.db import action
-# st.set_page_config(page_title="HelpMate",page_icon="🛠️",layout="wide")
-# st.title("🛠️ HelpMate — Agentic IT Support")
-# rt=get()
-# st.sidebar.metric("Indexed docs",len(rt["retriever"].docs))
-# st.sidebar.write("LLM:", "Live" if rt["llm"].enabled else "Offline fallback")
-# tab1,tab2,tab3=st.tabs(["Ticket Agent","Scenario Battery","Architecture & Traces"])
-# with tab1:
-#  df=rt["tickets"];tid=st.selectbox("Choose ticket",df.ticket_id.tolist())
-#  row=df[df.ticket_id==tid].iloc[0]
-#  st.subheader(row.subject);st.write(row.description)
-#  a,b,c=st.columns(3);a.metric("Priority",row.priority);b.metric("Category",row.category);c.metric("System",row.affected_system)
-#  if st.button("Run HelpMate",type="primary"):
-#   with st.spinner("Coordinator is selecting tools and reviewing evidence..."):st.session_state.result=run_ticket(tid)
-#  r=st.session_state.get("result")
-#  if r and r["ticket_id"]==tid:
-#   st.info(r["decision_summary"]);st.write("Status:",r["status"])
-#   n=r.get("rca_note")
-#   if n:
-#    for label,key in [("Summary","summary"),("Affected Scope","affected_scope_environment"),("Diagnosis","diagnosis_root_cause"),("Recommended Fix","resolution_recommended_fix"),("Verification","verification"),("Prevention","preventive_action_kb_update")]:
-#     st.markdown("**"+label+"**");st.write(n[key])
-#    st.write("References:",n["references"]);st.write("Caveats:",n["caveats"]);st.write("Claims:",n["claims"])
-#   if r["needs_human"]:
-#    st.warning("Human approval required before escalation.")
-#    st.code(r.get("approval_token",""))
-#    if st.button("Approve mocked escalation"):
-#     token=r.get("approval_token")
-#     if rt["approval"].validate(tid,token):
-#      action(tid,"create_escalation",{"approved":True});st.success("Mock escalation approved and recorded.")
-#   with st.expander("Full trajectory"):st.json(r["trajectory"])
-# with tab2:
-#  held = pd.read_csv(
-#     "data/heldout_tickets.csv",
-#     dtype=str
-# ).fillna("")
-#  st.dataframe(held[["ticket_id","priority","category","subject"]],width="stretch")
-#  if st.button("Run held-out scenario battery"):
-#   out=[];bar=st.progress(0)
-#   for i,(_,t) in enumerate(held.iterrows()):
-#    x=run_ticket(t.ticket_id);out.append({"ticket":t.ticket_id,"status":x["status"],"human":x["needs_human"],"events":len(x["trajectory"])});bar.progress((i+1)/len(held))
-#   st.dataframe(pd.DataFrame(out),width="stretch")
-# with tab3:
-#  st.graphviz_chart("digraph G {rankdir=LR;Ticket->Coordinator;Coordinator->Retriever;Retriever->Coordinator;Coordinator->Drafter;Drafter->Critic;Critic->Coordinator;Coordinator->Approval;Coordinator->MockActions;Memory->Coordinator}")
-#  st.caption("Adaptive coordinator; workers; critic; approval gate; mocked external actions.")
-#  try:st.code(open("storage/traces.jsonl",encoding="utf8").read()[-12000:],language="json")
-#  except FileNotFoundError:st.info("Run a ticket to create traces.")
+            rankdir=LR;
+
+            Ticket [label="Ticket Intake"];
+            Security [label="Security Guard"];
+            Coordinator [label="Coordinator / Planner"];
+            Tools [label="Dynamic Tool Execution"];
+            Evidence [label="Evidence Collection"];
+            Drafter [label="RCA Drafter"];
+            Validator [label="Citation Validator"];
+            Critic [label="Critic Agent"];
+            Human [label="Human Approval"];
+            End [label="END"];
+
+            Ticket -> Security;
+
+            Security -> Coordinator [
+                label="Safe"
+            ];
+
+            Security -> Drafter [
+                label="Injection detected"
+            ];
+
+            Coordinator -> Tools [
+                label="Tool calls"
+            ];
+
+            Tools -> Coordinator [
+                label="Observations"
+            ];
+
+            Coordinator -> Evidence [
+                label="Investigation complete"
+            ];
+
+            Evidence -> Drafter;
+            Drafter -> Validator;
+            Validator -> Critic;
+
+            Critic -> Drafter [
+                label="Revision required"
+            ];
+
+            Critic -> Human [
+                label="Approval required"
+            ];
+
+            Critic -> End [
+                label="No approval required"
+            ];
+
+            Human -> End;
+        }
+        """
+    )
+
+    st.caption(
+        "The coordinator dynamically selects tools. "
+        "The RCA pipeline collects evidence, validates citations, "
+        "and uses critic feedback for bounded revisions. "
+        "Human approval uses LangGraph interrupts and checkpoints."
+    )
+
+    # --------------------------------------------------------
+    # RUNTIME INFORMATION
+    # --------------------------------------------------------
+
+    st.subheader("Runtime Information")
+
+    runtime_col1, runtime_col2 = st.columns(2)
+
+    runtime_col1.metric(
+        "Registered Tools",
+        len(rt.get("tools", [])),
+    )
+
+    runtime_col2.metric(
+        "Loaded Tickets",
+        len(rt.get("tickets", [])),
+    )
+
+    with st.expander("Registered Tool Names"):
+
+        tool_names = [
+            getattr(tool, "name", type(tool).__name__)
+            for tool in rt.get("tools", [])
+        ]
+
+        st.write(tool_names)
+
+    # --------------------------------------------------------
+    # CHECKPOINT DATABASE
+    # --------------------------------------------------------
+
+    st.subheader("Checkpoint Storage")
+
+    st.write(
+        "SQLite checkpoint database:"
+    )
+
+    st.code(
+        str(DATA.parent / "outputs" / "helpmate_checkpoints.sqlite")
+    )
+
+    # --------------------------------------------------------
+    # TOOL ACTION LOG
+    # --------------------------------------------------------
+
+    st.subheader("Tool Action Logs")
+
+    action_file = rt["context"].actions_file
+
+    if action_file.exists():
+
+        try:
+            with action_file.open(
+                "r",
+                encoding="utf-8",
+            ) as file:
+                log_content = file.read()
+
+            st.code(
+                log_content[-12000:],
+                language="json",
+            )
+
+        except Exception as exc:
+            st.warning(
+                f"Unable to read action log: {exc}"
+            )
+
+    else:
+        st.info(
+            "No tool action log has been generated yet."
+        )
+
+    # --------------------------------------------------------
+    # LAST INVESTIGATION TRAJECTORY
+    # --------------------------------------------------------
+
+    last_result = st.session_state.get(
+        "helpmate_result"
+    )
+
+    if last_result:
+
+        st.subheader("Latest Investigation Trajectory")
+
+        st.json(
+            last_result.get("trajectory", [])
+        )

@@ -1,1 +1,0 @@
-# Outlook signature setup\nOpen Outlook settings > Mail > Compose and reply. Create signature, set defaults, save and send a test message.

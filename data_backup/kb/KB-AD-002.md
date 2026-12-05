@@ -1,1 +1,0 @@
-# Active Directory account lockout\nSymptoms: repeated lockouts after password rotation. Check stale credentials in mapped drives, mobile mail clients, scheduled tasks and Windows Credential Manager. Update saved credentials and use approved identity workflow. Never request passwords.
